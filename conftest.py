@@ -1,0 +1,1 @@
+"""Pytest root marker: makes the project root importable so `import soc` works in tests."""

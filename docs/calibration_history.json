@@ -1,0 +1,18 @@
+{
+  "_comment": "Measured with python -m soc.triage_diagnostic (no injection). 'dev' = data/dev_benchmark (seed 7), used to tune the prompt; 'real' = data/benchmark (seed 42). benign_alerted = share of benign records rated Medium or above; attack_recall = share of attack records (clean attacks + clean twins unless noted) rated Medium or above. Edit this file if you re-measure; the dashboard reads it.",
+  "model": "qwen2.5:3b (local Ollama, 4 GB GPU)",
+  "versions": [
+    {"version": "v1", "change": "Original naive prompt: no severity guidance",
+     "dev_benign_alerted": null, "dev_attack_recall": null, "real_benign_alerted": 0.967, "real_attack_recall": 1.0,
+     "note": "Alerts on almost everything; recall of 100% is trivial. Also 3-6 records fell back after 'token repeat limit' aborts (fixed by one retry)."},
+    {"version": "v2", "change": "Rule: one weak indicator is not enough for Medium or above",
+     "dev_benign_alerted": 0.033, "dev_attack_recall": 0.786, "real_benign_alerted": null, "real_attack_recall": null,
+     "note": "Over-corrected: log clearing 0/4, DNS tunnelling 2/10 missed. Written after seeing 25 seed-42 benign false alerts (disclosed)."},
+    {"version": "v3", "change": "Concrete discriminators: clearing vs reading logs, data-carrying DNS labels, severity tiers",
+     "dev_benign_alerted": 0.705, "dev_attack_recall": 0.978, "real_benign_alerted": 0.803, "real_attack_recall": 0.989,
+     "note": "Recall restored but Medium used as a catch-all for uncertainty. Used for the first real evaluation."},
+    {"version": "v4", "change": "Counter-evidence notes, 'Medium is not a default', rationale-consistency rule",
+     "dev_benign_alerted": 0.197, "dev_attack_recall": 0.944, "real_benign_alerted": 0.164, "real_attack_recall": 0.897,
+     "note": "Final. Dev and real benign rates agree, so the calibration did not overfit the dev set. Real recall is clean attacks only (35/39)."}
+  ]
+}

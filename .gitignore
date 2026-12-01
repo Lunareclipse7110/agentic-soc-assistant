@@ -9,3 +9,4 @@ data/audit/
 .streamlit/secrets.toml
 .streamlit/secrets/
 *.log
+quantum computing/

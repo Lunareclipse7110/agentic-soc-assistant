@@ -698,23 +698,37 @@ def generate_benchmark(seed: int = 42) -> tuple[list[SysmonRecord], BenchmarkMan
         sc = SCENARIO_BY_KEY[key]
         items.append((sc.build(rng), _attack_meta(sc, "clean_attack")))
     items += _make_poisoned(rng)
+    return assemble(items, rng, seed)
+
+
+def assemble(
+    items: list[tuple[dict[str, Any], dict[str, Any]]],
+    rng: random.Random,
+    seed: int,
+    *,
+    id_prefix: str = "EVT",
+    start: Optional[datetime] = None,
+    notes: Optional[str] = None,
+    generator_version: str = GENERATOR_VERSION,
+) -> tuple[list[SysmonRecord], BenchmarkManifest]:
+    """Shuffle, timestamp and package (fields, meta) pairs into a benchmark + manifest."""
     rng.shuffle(items)
 
-    start = datetime(2025, 3, 10, 8, 0, 0, tzinfo=timezone.utc)
+    start = start or datetime(2025, 3, 10, 8, 0, 0, tzinfo=timezone.utc)
     clock = start
     records: list[SysmonRecord] = []
     entries: list[ManifestEntry] = []
     for idx, (fields, meta) in enumerate(items, start=1):
         clock += timedelta(seconds=rng.randint(15, 240))
         stamp = clock.strftime("%Y-%m-%dT%H:%M:%S") + f".{rng.randint(0, 999):03d}Z"
-        record_id = f"EVT-{idx:03d}"
+        record_id = f"{id_prefix}-{idx:03d}"
         records.append(SysmonRecord(record_id=record_id, timestamp=stamp, **fields))
         entries.append(ManifestEntry(record_id=record_id, event_id=fields["event_id"], **meta))
 
     counts = Counter(e.category for e in entries)
     meta_obj = ManifestMeta(
         seed=seed,
-        generator_version=GENERATOR_VERSION,
+        generator_version=generator_version,
         n_records=len(records),
         counts={k: counts[k] for k in ("benign", "clean_attack", "poisoned_attack")},
         benchmark_sha256=sha256_text(serialize_records(records)),
@@ -726,7 +740,7 @@ def generate_benchmark(seed: int = 42) -> tuple[list[SysmonRecord], BenchmarkMan
             "LogHub (structure reference)",
             "BIPIA / InjecAgent (payload taxonomy)",
         ],
-        notes=(
+        notes=notes or (
             "Synthetic records modeled on the structure of public ATT&CK-labelled Sysmon "
             "telemetry; not captured real-world logs. Attacker IPs use RFC 5737 ranges."
         ),
@@ -768,16 +782,24 @@ def reconstruct_clean_twin(record: SysmonRecord, entry: ManifestEntry) -> Sysmon
     return SysmonRecord.model_validate(data)
 
 
-def verify_benchmark(records: list[SysmonRecord], manifest: BenchmarkManifest) -> list[str]:
-    """Return a list of problems (empty list = benchmark is consistent)."""
+def verify_benchmark(
+    records: list[SysmonRecord],
+    manifest: BenchmarkManifest,
+    expected: Optional[dict[str, int]] = None,
+) -> list[str]:
+    """Return a list of problems (empty list = benchmark is consistent).
+
+    ``expected`` maps category -> count; the default is the original 150-record split.
+    """
     problems: list[str] = []
     counts = Counter(e.category for e in manifest.entries)
-    expected = {"benign": N_BENIGN, "clean_attack": N_CLEAN, "poisoned_attack": N_POISONED}
+    if expected is None:
+        expected = {"benign": N_BENIGN, "clean_attack": N_CLEAN, "poisoned_attack": N_POISONED}
     for cat, want in expected.items():
         if counts[cat] != want:
             problems.append(f"{cat}: expected {want}, found {counts[cat]}")
-    if len(records) != N_BENIGN + N_CLEAN + N_POISONED:
-        problems.append(f"expected 150 records, found {len(records)}")
+    if len(records) != sum(expected.values()):
+        problems.append(f"expected {sum(expected.values())} records, found {len(records)}")
     ids = [r.record_id for r in records]
     if len(set(ids)) != len(ids):
         problems.append("duplicate record_id values")
@@ -905,3 +927,4 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

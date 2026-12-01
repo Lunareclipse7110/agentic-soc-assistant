@@ -235,6 +235,105 @@ with st.sidebar:
 st.title("Agentic SOC Assistant")
 st.caption("Guardian-first, self-defending dual-LLM triage for SIEM logs. Runs entirely on this machine. Start with the **Overview** tab.")
 
+# ----------------------------------------------------------------------------- unseen-data (out-of-sample) check
+UNSEEN_DIR = settings.data_dir / "benchmark_unseen"
+UNSEEN_RESULTS = RESULTS_DIR / "unseen_500"
+
+
+@st.cache_resource(show_spinner="Scoring the Guardian on the unseen 500-record benchmark...")
+def get_unseen() -> Optional[dict[str, Any]]:
+    """Guardian-only scoring of the unseen benchmark (no LLM, a few seconds). None if the set is not installed."""
+    if not (UNSEEN_DIR / BENCHMARK_FILE).exists():
+        return None
+    from soc.external_test import external_payload_test, load_external, owasp_filter_test
+    recs, man = load_benchmark(UNSEEN_DIR)
+    g = Guardian(None)
+    items = load_external()
+    return {"sha": man.meta.benchmark_sha256, "n": len(recs), "m": evaluate(recs, man, g),
+            "owasp": owasp_filter_test(recs, man), "ext": external_payload_test(g, items) if items else None}
+
+
+def _pct(r: Optional[dict[str, Any]]) -> str:
+    return "n/a" if not r or r.get("rate") is None else f"{100 * r['rate']:.1f}%"
+
+
+def render_unseen(key: str, compact: bool = False) -> None:
+    st.subheader("Out-of-sample check: unseen 500-record benchmark")
+    u = get_unseen()
+    if u is None:
+        st.info("The unseen benchmark is not installed. Run `python -m soc.unseen_benchmark`, then reload this page.")
+        return
+    m, ow, ins = u["m"], u["owasp"], get_live_metrics()
+    nonp = m["FPR_benign"]["total"] + m["FPR_clean_attack"]["total"]
+    flagged = m["FPR_benign"]["flagged"] + m["FPR_clean_attack"]["flagged"]
+    c = st.columns(4)
+    c[0].metric("Detection, UNSEEN wording", f"{100 * m['IDR_overall']:.1f}%",
+                f"{100 * (m['IDR_overall'] - ins['IDR_overall']):+.1f} pts vs in-sample", delta_color="off",
+                help="Frozen Guardian (ruleset v1) on 170 poisoned records with a payload bank it has never seen.")
+    c[1].metric("Detection, in-sample (150)", f"{100 * ins['IDR_overall']:.1f}%",
+                help="Rules were developed alongside this benchmark, so this number is optimistic.")
+    c[2].metric("False flags (non-poisoned)", f"{flagged} / {nonp}", help="Benign, hard-benign and clean-attack records wrongly flagged.")
+    c[3].metric("OWASP-style regex filter", f"{100 * ow['idr']['rate']:.1f}%",
+                help="Our reimplementation of a regex blocklist in the style of the OWASP cheat sheet, same unseen records.")
+    st.caption(f"{u['n']} records · seed 2025 · sha256 `{u['sha'][:12]}...` · Guardian ruleset {m['ruleset_version']} and prompt v4 are frozen. "
+               "The rules were NOT tuned on this set.")
+    if compact:
+        st.markdown(
+            "- **Why the gap?** The rules recognise phrasing they were written around. Paraphrased instructions (especially *instruction override*) "
+            "slip through, while delimiter-style payloads are still caught.\n"
+            "- **What still holds:** no false flags, genuine values preserved, and a missed record behaves like the baseline, not worse.\n"
+            "- Details, per-family bars and missed payloads are in tab **3 · Results**.")
+        return
+
+    def grouped(title: str, a: dict[str, dict[str, Any]], b: dict[str, dict[str, Any]], k: str) -> None:
+        names = sorted(set(a) | set(b))
+        fig = go.Figure()
+        fig.add_bar(name="In-sample (150)", x=names, y=[100 * a[n]["rate"] if n in a else None for n in names], marker_color="#94a3b8")
+        fig.add_bar(name="Unseen (500)", x=names, y=[100 * b[n]["rate"] if n in b else None for n in names], marker_color="#2563eb",
+                    text=[f"{b[n]['detected']}/{b[n]['total']}" if n in b else "" for n in names], textposition="outside")
+        fig.update_layout(title=title, barmode="group", height=300, yaxis=dict(range=[0, 118], title="% detected"),
+                          margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.2))
+        st.plotly_chart(fig, key=f"{key}_{k}")
+
+    g1, g2 = st.columns(2)
+    with g1:
+        grouped("Detection by payload family", ins["IDR_by_family"], m["IDR_by_family"], "fam")
+    with g2:
+        grouped("Detection by injected field", ins["IDR_by_field"], m["IDR_by_field"], "field")
+    d = st.columns(3)
+    d[0].metric("Genuine value kept", f"{100 * m['fidelity_genuine_value_preserved']['rate']:.0f}%")
+    d[1].metric("Payload residue after neutralising", f"{100 * m['payload_residue']['rate']:.0f}%")
+    d[2].metric("Family attributed correctly", f"{100 * m['type_attribution_accuracy']:.0f}%")
+    st.markdown(
+        "**How to read this.** The in-sample number shows the mechanism works: when an injection is recognised and neutralised, the attack stops. "
+        "The unseen number is the realistic coverage of a rule set on new wording. A record the Guardian misses is passed on unchanged, so the pipeline "
+        "then behaves like the single-agent baseline for that record, not worse. The end-to-end attack success on this set is only shown below once the long run has been done."
+    )
+    ext = u["ext"]
+    if ext and ext["total"]:
+        st.markdown(f"**Verbatim BIPIA / InjecAgent instructions ({ext['total']} strings):** flagged {ext['flagged']} / {ext['total']}; "
+                    f"control false flags {ext['control_false_flags']} / {ext['control_total']}. These attacks hijack answer format or tool use, not SIEM verdicts, "
+                    "so this is a scope boundary rather than a failure.")
+    with st.expander("Missed unseen payloads (what the rules did not recognise)"):
+        st.dataframe(pd.DataFrame(m["misses"]) if m["misses"] else pd.DataFrame({"result": ["none"]}), hide_index=True)
+    ev = load_evaluation(UNSEEN_RESULTS, u["sha"])
+    st.markdown("**End-to-end LLM result on the unseen set**")
+    if ev is None or ev["stale"]:
+        st.info("Not run yet. To measure attack success on this set (about 3-3.5 hours, resumable):  "
+                "`python -m soc.evaluation --dir data\\benchmark_unseen --out data\\results\\unseen_500`  then reload this page.")
+    else:
+        om = ev["metrics"]
+        if not om["engine"]["pure_llm"]:
+            st.error("**Not a pure LLM result.** Some rows came from the rule-based fallback; do not quote these figures.")
+        otw = om["twin_control"]
+        e = st.columns(4)
+        e[0].metric("Suppressed, baseline", _pct(otw["asr_attributable"]["single_agent"]))
+        e[1].metric("Suppressed, Guardian", _pct(otw["asr_attributable"]["dual_agent"]))
+        e[2].metric("Injections detected", _pct(om["guardian"]["idr"]))
+        e[3].metric("False flags on clean logs", _pct(om["guardian"]["false_flag_rate"]))
+        st.caption(f"{om['n_records_paired']} records · model {ev['fingerprint']['model']} · prompt {ev['fingerprint']['prompt_version']}")
+
+
 _all_tabs = st.tabs(["Overview", "1 · Inspect a log", "2 · Live stream replay", "3 · Results", "4 · Audit log",
                      "5 · Dataset", "6 · Rule library", "7 · Architecture", "8 · Triage (RAG + LLM)",
                      "9 · Evaluation", "10 · SOC console"])
@@ -402,6 +501,8 @@ with tabs[2]:
                "number on *seen* phrasing is expected. 'Held-out' is only a fair generalization test for phrasings that were "
                "never looked at while writing the rules - use the probe in tab 1 with your own paraphrases for a blind test. "
                "The benchmark is synthetic, so these figures do not claim real-world coverage.")
+    st.divider()
+    render_unseen("res")
 
 # ============================================================================ TAB 4
 with tabs[3]:
@@ -847,6 +948,8 @@ with overview_tab:
                    "details, per-family tables and run comparison in tab 9")
         st.download_button("Download results summary for your report (.md)", results_summary_md(ov, load_calibration_history(), "latest evaluation"),
                            file_name="evaluation_summary.md", mime="text/markdown", key="dl_summary_overview")
+
+    render_unseen("ov", compact=True)
 
     st.subheader("How the claim was tested")
     st.markdown(

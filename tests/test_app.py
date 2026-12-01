@@ -175,3 +175,12 @@ def test_architecture_tab_no_longer_claims_phases_are_pending() -> None:
     at = _run()
     text = " ".join(m.value for m in at.tabs[7].markdown)
     assert "later phases" not in text and "as built" in text
+
+
+def test_unseen_section_renders_on_overview_and_results() -> None:
+    at = _run()
+    assert not at.exception, at.exception
+    blob = " ".join(str(getattr(x, "value", "")) for x in at.subheader)
+    assert "unseen 500-record" in blob
+    labels = [m.label for m in at.metric]
+    assert "Detection, UNSEEN wording" in labels and "OWASP-style regex filter" in labels
